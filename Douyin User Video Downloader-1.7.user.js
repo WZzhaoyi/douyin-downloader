@@ -1,24 +1,30 @@
 // ==UserScript==
-// @name         Douyin User Video Downloader
-// @namespace    https://github.com/CaoCuong2404
-// @version      1.6
-// @description  Extract video links and metadata from Douyin user profiles
-// @author       CaoCuong2404
+// @name         Douyin Video Downloader
+// @namespace    https://github.com/wzzhaoyi
+// @version      1.7.0
+// @description  Extract video/audio and metadata from Douyin user profiles. Based on CaoCuong2404's Douyin User Video Downloader.
+// @author       wzzhaoyi <wzzhaoyi@outlook.com>
 // @match        https://www.douyin.com/user/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=douyin.com
 // @grant        none
 // @run-at       document-end
-// @downloadURL https://update.greasyfork.org/scripts/528620/Douyin%20User%20Video%20Downloader.user.js
-// @updateURL https://update.greasyfork.org/scripts/528620/Douyin%20User%20Video%20Downloader.meta.js
+// @homepage     https://github.com/wzzhaoyi/douyin-downloader
+// @supportURL   https://github.com/wzzhaoyi/douyin-downloader/issues
+// @downloadURL
+// @updateURL
 // ==/UserScript==
 
 (function () {
   "use strict";
 
-  // Add Tailwind CSS
   const tailwindCDN = document.createElement("script");
   tailwindCDN.src = "https://cdn.tailwindcss.com";
   document.head.appendChild(tailwindCDN);
+
+  // Load JSZip for batch download
+  const jszipScript = document.createElement("script");
+  jszipScript.src = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+  document.head.appendChild(jszipScript);
 
   // Global state
   const state = {
@@ -81,11 +87,11 @@
                     </button>
                     <div class="hidden absolute right-0 mt-2 w-48 rounded-md shadow-lg bg-white ring-1 ring-black ring-opacity-5 z-50" id="dropdown-menu">
                       <div class="py-1">
-                        <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="audio">
-                          Download Audios (MP3)
+                        <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="audio-zip">
+                          Download Audios (ZIP)
                         </button>
-                        <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="video">
-                          Download Videos (MP4)
+                        <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="video-zip">
+                          Download Videos (ZIP)
                         </button>
                         <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="json">
                           Download Metadata (JSON)
@@ -274,21 +280,27 @@
       day: "numeric",
     });
 
+    const safeTitle = escapeHtml(video.title);
+    const safeId = escapeHtml(video.id);
+    const safeCover = sanitizeUrl(video.dynamicCoverUrl) || sanitizeUrl(video.coverUrl);
+    const safeVideoUrl = sanitizeUrl(video.videoUrl);
+    const safeAudioUrl = sanitizeUrl(video.audioUrl);
+
     row.innerHTML = `
       <td class="px-4 py-4 whitespace-nowrap">
-        <input type="checkbox" data-video-id="${video.id}" class="video-checkbox rounded text-[#FE2C55]">
+        <input type="checkbox" data-video-id="${safeId}" class="video-checkbox rounded text-[#FE2C55]">
       </td>
       <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">
         ${index + 1}
       </td>
       <td class="px-4 py-4 whitespace-nowrap">
         <div class="w-12 h-12 rounded-lg overflow-hidden">
-          <img src="${video.dynamicCoverUrl || video.coverUrl}" class="w-full h-full object-cover" alt="${video.title}">
+          <img src="${safeCover}" class="w-full h-full object-cover" alt="${safeTitle}">
         </div>
       </td>
       <td class="px-4 py-4 whitespace-nowrap">
-        <div class="text-sm text-gray-900 font-medium truncate max-w-[300px]" title="${video.title}">
-          ${video.title}
+        <div class="text-sm text-gray-900 font-medium truncate max-w-[300px]" title="${safeTitle}">
+          ${safeTitle}
         </div>
       </td>
       <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">
@@ -296,17 +308,11 @@
       </td>
       <td class="px-4 py-4 whitespace-nowrap text-sm">
         <div class="flex items-center space-x-2">
-          <a href="${video.videoUrl}" target="_blank" class="text-[#FE2C55] hover:text-[#fe2c55]/90">
-            Video
-          </a>
+          ${safeVideoUrl ? `<a href="${safeVideoUrl}" target="_blank" rel="noopener" class="text-[#FE2C55] hover:text-[#fe2c55]/90">Video</a>` : ""}
           ${
-            video.audioUrl
-              ? `
-            <span class="text-gray-300">|</span>
-            <a href="${video.audioUrl}" target="_blank" class="text-[#FE2C55] hover:text-[#fe2c55]/90">
-              Audio
-            </a>
-          `
+            safeAudioUrl
+              ? `<span class="text-gray-300">|</span>
+                 <a href="${safeAudioUrl}" target="_blank" rel="noopener" class="text-[#FE2C55] hover:text-[#fe2c55]/90">Audio</a>`
               : ""
           }
         </div>
@@ -418,11 +424,11 @@
       dropdownMenu.classList.add("hidden");
 
       switch (action) {
-        case "audio":
-          await downloadFiles(selectedVideos, "audio");
+        case "audio-zip":
+          await downloadAsZip(selectedVideos, "audio");
           break;
-        case "video":
-          await downloadFiles(selectedVideos, "video");
+        case "video-zip":
+          await downloadAsZip(selectedVideos, "video");
           break;
         case "json":
           FileHandler.saveVideoUrls(selectedVideos, { downloadJson: true, downloadTxt: false });
@@ -464,20 +470,27 @@
     });
   }
 
+  // Security utilities
+  function escapeHtml(str) {
+    const div = document.createElement("div");
+    div.appendChild(document.createTextNode(str));
+    return div.innerHTML;
+  }
+
+  function sanitizeUrl(url) {
+    if (!url) return "";
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") return url;
+    } catch {}
+    return "";
+  }
+
   // Configuration
   const CONFIG = {
     API_BASE_URL: "https://www.douyin.com/aweme/v1/web/aweme/post/",
     DEFAULT_HEADERS: {
       accept: "application/json, text/plain, */*",
-      "accept-language": "vi",
-      "sec-ch-ua": '"Not?A_Brand";v="8", "Chromium";v="118", "Microsoft Edge";v="118"',
-      "sec-ch-ua-mobile": "?0",
-      "sec-ch-ua-platform": '"Windows"',
-      "sec-fetch-dest": "empty",
-      "sec-fetch-mode": "cors",
-      "sec-fetch-site": "same-origin",
-      "user-agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36 Edg/118.0.0.0",
     },
     RETRY_DELAY_MS: 2000,
     MAX_RETRIES: 5,
@@ -663,39 +676,27 @@
       const timestamp = now.toISOString().replace(/[:.]/g, "-");
       let savedCount = 0;
 
-      // Save complete JSON data if option is enabled
-      if (options.downloadJson) {
-        const jsonContent = JSON.stringify(videoData, null, 2);
-        const jsonBlob = new Blob([jsonContent], { type: "application/json" });
-        const jsonUrl = URL.createObjectURL(jsonBlob);
-
-        const jsonLink = document.createElement("a");
-        jsonLink.href = jsonUrl;
-        jsonLink.download = `douyin-video-data-${timestamp}.json`;
-        jsonLink.style.display = "none";
-        document.body.appendChild(jsonLink);
-        jsonLink.click();
-        document.body.removeChild(jsonLink);
-
-        console.log(`Saved ${videoData.length} videos with metadata to JSON file`);
+      function triggerDownload(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.style.display = "none";
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 100);
       }
 
-      // Save plain URLs list if option is enabled
+      if (options.downloadJson) {
+        const jsonBlob = new Blob([JSON.stringify(videoData, null, 2)], { type: "application/json" });
+        triggerDownload(jsonBlob, `douyin-video-data-${timestamp}.json`);
+      }
+
       if (options.downloadTxt) {
-        // Create a list of video URLs
         const urlList = videoData.map((video) => video.videoUrl).join("\n");
         const txtBlob = new Blob([urlList], { type: "text/plain" });
-        const txtUrl = URL.createObjectURL(txtBlob);
-
-        const txtLink = document.createElement("a");
-        txtLink.href = txtUrl;
-        txtLink.download = `douyin-video-links-${timestamp}.txt`;
-        txtLink.style.display = "none";
-        document.body.appendChild(txtLink);
-        txtLink.click();
-        document.body.removeChild(txtLink);
-
-        console.log(`Saved ${videoData.length} video URLs to text file`);
+        triggerDownload(txtBlob, `douyin-video-links-${timestamp}.txt`);
       }
 
       savedCount = videoData.length;
@@ -718,11 +719,11 @@
     }
 
     extractSecUserId() {
-      const secUserId = location.pathname.replace("/user/", "");
-      if (!secUserId || location.pathname.indexOf("/user/") === -1) {
-        throw new Error("Please run this script on a DouYin user profile page!");
+      const match = location.pathname.match(/^\/user\/(MS4wLj[A-Za-z0-9_-]+)$/);
+      if (!match) {
+        throw new Error("Please run this script on a valid DouYin user profile page!");
       }
-      return secUserId;
+      return match[1];
     }
 
     async fetchAllVideos(onProgress) {
@@ -784,69 +785,64 @@
     });
   }
 
-  async function downloadFile(url, filename) {
-    try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-
-      const link = document.createElement("a");
-      link.href = blobUrl;
-      link.download = filename;
-      link.style.display = "none";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      // Clean up
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 100);
-
-      return true;
-    } catch (error) {
-      console.error(`Failed to download ${filename}:`, error);
-      return false;
-    }
-  }
-
-  async function downloadFiles(files, type = "video") {
+  async function downloadAsZip(files, type = "video") {
     const statusEl = document.getElementById("fetch-status");
     const total = files.length;
     let successful = 0;
     let failed = 0;
 
+    if (typeof JSZip === "undefined") {
+      statusEl.textContent = "Error: JSZip not loaded, please refresh and try again";
+      return;
+    }
+
+    const zip = new JSZip();
+    const ext = type === "video" ? "mp4" : "mp3";
+
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const url = type === "video" ? file.videoUrl : file.audioUrl;
-      if (!url) {
-        failed++;
-        continue;
-      }
+      if (!url) { failed++; continue; }
 
-      // Update status
-      statusEl.textContent = `Downloading ${type} ${i + 1}/${total}...`;
+      statusEl.textContent = `Fetching ${type} ${i + 1}/${total}...`;
 
-      // Generate filename
-      const timestamp = new Date(file.createTime).toISOString().split("T")[0];
-      const filename = `douyin_${type}_${timestamp}_${file.id}.${type === "video" ? "mp4" : "mp3"}`;
-
-      // Download file
-      const success = await downloadFile(url, filename);
-      if (success) {
+      try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        const dateStr = new Date(file.createTime).toISOString().split("T")[0];
+        zip.file(`douyin_${type}_${dateStr}_${file.id}.${ext}`, blob);
         successful++;
-      } else {
+      } catch (error) {
+        console.error(`Failed to fetch ${file.id}:`, error);
         failed++;
       }
 
-      // Small delay between downloads to prevent browser blocking
-      await sleep(500);
+      await sleep(200);
     }
 
-    // Final status update
-    statusEl.textContent = `Download complete: ${successful} successful, ${failed} failed`;
-    setTimeout(() => {
-      statusEl.textContent = "";
-    }, 5000);
+    if (successful === 0) {
+      statusEl.textContent = `All ${total} files failed to fetch`;
+      return;
+    }
+
+    statusEl.textContent = `Packing ${successful} files into ZIP...`;
+    const zipBlob = await zip.generateAsync({ type: "blob" }, (meta) => {
+      statusEl.textContent = `Packing ZIP... ${Math.round(meta.percent)}%`;
+    });
+
+    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const blobUrl = URL.createObjectURL(zipBlob);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = `douyin_${type}s_${timestamp}.zip`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 100);
+
+    statusEl.textContent = `Done: ${successful} packed, ${failed} failed`;
+    setTimeout(() => { statusEl.textContent = ""; }, 5000);
   }
 })();
