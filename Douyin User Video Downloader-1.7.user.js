@@ -10,8 +10,7 @@
 // @run-at       document-end
 // @homepage     https://github.com/wzzhaoyi/douyin-downloader
 // @supportURL   https://github.com/wzzhaoyi/douyin-downloader/issues
-// @downloadURL
-// @updateURL
+// @license MIT
 // ==/UserScript==
 
 (function () {
