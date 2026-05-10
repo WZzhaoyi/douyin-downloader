@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Video Downloader
 // @namespace    https://github.com/wzzhaoyi
-// @version      1.7.0
+// @version      1.8.0
 // @description  Extract video/audio and metadata from Douyin user profiles. Based on CaoCuong2404's Douyin User Video Downloader.
 // @author       wzzhaoyi <wzzhaoyi@outlook.com>
 // @match        https://www.douyin.com/user/*
@@ -10,7 +10,7 @@
 // @run-at       document-end
 // @homepage     https://github.com/wzzhaoyi/douyin-downloader
 // @supportURL   https://github.com/wzzhaoyi/douyin-downloader/issues
-// @license MIT
+// @license GPL-3.0-or-later
 // ==/UserScript==
 
 (function () {
@@ -33,6 +33,7 @@
     fetchedCount: 0,
     totalFound: 0,
     isDialogOpen: false,
+    userInfo: { uid: "", nickname: "" }, // Store user info from API
   };
 
   function createMainUI() {
@@ -44,7 +45,7 @@
     // Create dialog container
     const container = document.createElement("div");
     container.className =
-      "fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-[900px] bg-white rounded-lg shadow-xl z-[10000] hidden";
+      "fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-[1100px] bg-white rounded-lg shadow-xl z-[10000] hidden";
     container.id = "douyin-downloader";
 
     container.innerHTML = `
@@ -53,6 +54,7 @@
           <div class="flex items-center space-x-2">
             <img src="https://www.douyin.com/favicon.ico" class="w-6 h-6" alt="Douyin">
             <h2 class="text-xl font-bold text-gray-800">Douyin Downloader</h2>
+            <span class="text-xs text-gray-400 ml-2">v1.8.0</span>
           </div>
           <button id="close-dialog" class="text-gray-400 hover:text-gray-600">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -86,12 +88,20 @@
                     </button>
                     <div class="hidden absolute right-0 mt-2 w-48 rounded-md shadow-lg bg-white ring-1 ring-black ring-opacity-5 z-50" id="dropdown-menu">
                       <div class="py-1">
-                        <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="audio-zip">
-                          Download Audios (ZIP)
+                        <button class="w-full text-left px-4 py-2 text-sm font-medium text-gray-900 bg-gray-50 hover:bg-gray-100" data-action="download-all">
+                          Download All (ZIP)
                         </button>
+                        <div class="border-t border-gray-100 my-1"></div>
                         <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="video-zip">
                           Download Videos (ZIP)
                         </button>
+                        <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="images-zip">
+                          Download Images (ZIP)
+                        </button>
+                        <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="audio-zip">
+                          Download Audios (ZIP)
+                        </button>
+                        <div class="border-t border-gray-100 my-1"></div>
                         <button class="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" data-action="json">
                           Download Metadata (JSON)
                         </button>
@@ -128,7 +138,7 @@
                     <th scope="col" class="w-32 px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                       Date
                     </th>
-                    <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    <th scope="col" class="w-32 px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                       Actions
                     </th>
                   </tr>
@@ -284,6 +294,11 @@
     const safeCover = sanitizeUrl(video.dynamicCoverUrl) || sanitizeUrl(video.coverUrl);
     const safeVideoUrl = sanitizeUrl(video.videoUrl);
     const safeAudioUrl = sanitizeUrl(video.audioUrl);
+    
+    // Determine type badge
+    const typeBadge = video.type === "image" 
+      ? `<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">Image ${video.images.length}</span>`
+      : `<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">Video</span>`;
 
     row.innerHTML = `
       <td class="px-4 py-4 whitespace-nowrap">
@@ -301,6 +316,7 @@
         <div class="text-sm text-gray-900 font-medium truncate max-w-[300px]" title="${safeTitle}">
           ${safeTitle}
         </div>
+        <div class="mt-1">${typeBadge}</div>
       </td>
       <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">
         ${formattedDate}
@@ -312,6 +328,12 @@
             safeAudioUrl
               ? `<span class="text-gray-300">|</span>
                  <a href="${safeAudioUrl}" target="_blank" rel="noopener" class="text-[#FE2C55] hover:text-[#fe2c55]/90">Audio</a>`
+              : ""
+          }
+          ${
+            video.type === "image" && video.images.length > 0
+              ? `<span class="text-gray-300">|</span>
+                 <span class="text-[#FE2C55] hover:text-[#fe2c55]/90 cursor-pointer" onclick="event.stopPropagation(); window.douyinDownloader.showImages('${safeId}')">Images (${video.images.length})</span>`
               : ""
           }
         </div>
@@ -423,11 +445,17 @@
       dropdownMenu.classList.add("hidden");
 
       switch (action) {
-        case "audio-zip":
-          await downloadAsZip(selectedVideos, "audio");
+        case "download-all":
+          await downloadAll(selectedVideos);
           break;
         case "video-zip":
-          await downloadAsZip(selectedVideos, "video");
+          await downloadAsZip(selectedVideos.filter(v => v.type === "video"), "video");
+          break;
+        case "images-zip":
+          await downloadAsZip(selectedVideos.filter(v => v.type === "image"), "images");
+          break;
+        case "audio-zip":
+          await downloadAsZip(selectedVideos, "audio");
           break;
         case "json":
           FileHandler.saveVideoUrls(selectedVideos, { downloadJson: true, downloadTxt: false });
@@ -483,6 +511,32 @@
       if (parsed.protocol === "https:" || parsed.protocol === "http:") return url;
     } catch {}
     return "";
+  }
+
+  // Clean filename: remove special chars for all OS compatibility
+  // Windows: \ / : * ? " < > |
+  // macOS: / : and null
+  // Linux: / and null
+  function cleanFilename(str, maxLength = 50) {
+    if (!str) return "";
+    // Remove all characters that are invalid in any OS
+    let cleaned = str.replace(/[\\/:*?"<>|\x00]/g, "");
+    // Remove other potentially problematic chars
+    cleaned = cleaned.replace(/[\x01-\x1f]/g, "");
+    // Replace spaces with underscore
+    cleaned = cleaned.replace(/\s+/g, "_");
+    // Trim underscores from edges
+    cleaned = cleaned.replace(/^_+|_+$/g, "");
+    // Limit length
+    cleaned = cleaned.substring(0, maxLength);
+    return cleaned;
+  }
+
+  // Generate folder name for a post
+  function getPostFolderName(video, index) {
+    const dateStr = new Date(video.createTime).toISOString().split("T")[0];
+    const titlePart = cleanFilename(video.title, 30);
+    return titlePart ? `${dateStr}_${video.id}_${titlePart}` : `${dateStr}_${video.id}`;
   }
 
   // Configuration
@@ -573,9 +627,18 @@
         channel: "channel_pc_web",
         sec_user_id: this.secUserId,
         max_cursor: maxCursor,
-        count: "20",
-        version_code: "170400",
-        version_name: "17.4.0",
+        locate_query: "false",
+        show_live_replay_strategy: "1",
+        need_time_list: "1",
+        time_list_query: "0",
+        cut_version: "1",
+        count: "18",
+        publish_video_strategy_type: "2",
+        from_user_page: "1",
+        support_h265: "1",
+        support_dash: "1",
+        version_code: "290100",
+        version_name: "29.1.0",
       };
 
       Object.entries(params).forEach(([key, value]) => url.searchParams.append(key, value));
@@ -607,13 +670,49 @@
         desc: video.desc || "",
         title: video.desc || "", // Using desc as the title since title field isn't directly available
         createTime: video.create_time ? new Date(video.create_time * 1000).toISOString() : "",
+        type: "video", // Default type is video
         videoUrl: "",
         audioUrl: "",
         coverUrl: "",
         dynamicCoverUrl: "",
+        images: [], // Array to store image URLs for image posts
       };
 
-      // Extract video URL
+      // Check if this is an image post
+      // media_type: 2 = image post, media_type: 42 = image slideshow, media_type: 4 = video post
+      // aweme_type: 68 also indicates image slideshow
+      // is_slides: true indicates slideshow
+      if (video.media_type === 2 || video.media_type === 42 || video.aweme_type === 68 || video.is_slides || (video.images && video.images.length > 0)) {
+        metadata.type = "image";
+        
+        // Extract image URLs from images array
+        if (video.images && video.images.length > 0) {
+          metadata.images = video.images.map((img) => {
+            // Prefer download_url_list for original quality
+            if (img.download_url_list && img.download_url_list.length > 0) {
+              // Prefer jpeg format (index 2) for better compatibility
+              const jpegUrl = img.download_url_list.find(url => url.includes('.jpeg'));
+              const url = jpegUrl || img.download_url_list[0];
+              if (url && !url.startsWith("https")) {
+                return url.replace("http", "https");
+              }
+              return url;
+            }
+            // Fallback to url_list
+            if (img.url_list && img.url_list.length > 0) {
+              const jpegUrl = img.url_list.find(url => url.includes('.jpeg'));
+              const url = jpegUrl || img.url_list[0];
+              if (url && !url.startsWith("https")) {
+                return url.replace("http", "https");
+              }
+              return url;
+            }
+            return null;
+          }).filter(url => url !== null);
+        }
+      }
+
+      // Extract video URL (for video posts)
       if (video.video?.play_addr) {
         metadata.videoUrl = video.video.play_addr.url_list[0];
         if (metadata.videoUrl && !metadata.videoUrl.startsWith("https")) {
@@ -653,7 +752,21 @@
         return { videoData: [], hasMore: false, maxCursor: 0 };
       }
 
-      const videoData = data.aweme_list.map((video) => this.extractVideoMetadata(video)).filter((item) => item && item.videoUrl);
+      // Extract user info from first item
+      if (data.aweme_list.length > 0 && data.aweme_list[0].author) {
+        const author = data.aweme_list[0].author;
+        state.userInfo.uid = author.uid || "";
+        state.userInfo.nickname = author.nickname || "";
+      }
+
+      const videoData = data.aweme_list.map((video) => this.extractVideoMetadata(video)).filter((item) => {
+        if (!item) return false;
+        // Keep video posts with videoUrl
+        if (item.type === "video" && item.videoUrl) return true;
+        // Keep image posts with at least one image
+        if (item.type === "image" && item.images.length > 0) return true;
+        return false;
+      });
 
       return {
         videoData,
@@ -665,7 +778,7 @@
 
   // File Handler
   class FileHandler {
-    static saveVideoUrls(videoData, options = { downloadJson: true, downloadTxt: true }) {
+    static saveVideoUrls(videoData, options = { downloadJson: true, downloadTxt: false }) {
       if (!videoData || videoData.length === 0) {
         console.warn("No video data to save");
         return { savedCount: 0 };
@@ -693,14 +806,56 @@
       }
 
       if (options.downloadTxt) {
-        const urlList = videoData.map((video) => video.videoUrl).join("\n");
-        const txtBlob = new Blob([urlList], { type: "text/plain" });
-        triggerDownload(txtBlob, `douyin-video-links-${timestamp}.txt`);
+        // Video posts: videoUrl only
+        // Image posts: all image URLs + audio URL (if exists)
+        const lines = [];
+        videoData.forEach((video) => {
+          if (video.type === "image" && video.images && video.images.length > 0) {
+            // Add all image URLs
+            video.images.forEach(imgUrl => lines.push(imgUrl));
+            // Add audio URL if exists
+            if (video.audioUrl) lines.push(video.audioUrl);
+          } else if (video.videoUrl) {
+            lines.push(video.videoUrl);
+          }
+        });
+        const txtBlob = new Blob([lines.join("\n")], { type: "text/plain" });
+        triggerDownload(txtBlob, `douyin-links-${timestamp}.txt`);
       }
 
       savedCount = videoData.length;
       return { savedCount };
     }
+  }
+
+  // Get user identifier for filename
+  // Extract handle (Douyin ID) from page by matching text content (class names change, text is stable)
+  // Priority: handle > nickname > uid (numeric ID)
+  function getUserIdForFilename() {
+    try {
+      // Find element containing Douyin ID label text
+      const spans = document.querySelectorAll('span');
+      for (const span of spans) {
+        const text = span.textContent.trim();
+        if (text.startsWith('抖音号：') || text.startsWith('抖音号:')) {
+          const handle = text.replace(/抖音号[：:]\s*/, '').trim();
+          if (handle) return cleanFilename(handle, 30);
+        }
+      }
+    } catch {}
+    
+    // Fallback to nickname (cleaned)
+    if (state.userInfo.nickname) {
+      const cleaned = cleanFilename(state.userInfo.nickname, 20);
+      if (cleaned) return cleaned;
+    }
+    
+    // Last resort: uid (numeric ID)
+    if (state.userInfo.uid) {
+      return state.userInfo.uid;
+    }
+    
+    return "";
   }
 
   // Main Downloader
@@ -784,6 +939,152 @@
     });
   }
 
+  // Expose showImages globally for onclick handlers
+  window.douyinDownloader = {
+    showImages(videoId) {
+      const video = state.videos.find(v => v.id === videoId);
+      if (!video || !video.images || video.images.length === 0) return;
+      
+      // Create a simple image gallery modal
+      const modal = document.createElement("div");
+      modal.className = "fixed inset-0 bg-black bg-opacity-75 z-[10001] flex items-center justify-center";
+      modal.onclick = () => modal.remove();
+      
+      let currentIndex = 0;
+      
+      function render() {
+        modal.innerHTML = `
+          <div class="relative max-w-4xl max-h-[90vh] p-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="text-white text-lg font-medium">${escapeHtml(video.title || 'Images')} (${currentIndex + 1}/${video.images.length})</h3>
+              <button onclick="this.closest('.fixed').remove()" class="text-white hover:text-gray-300 text-2xl">&times;</button>
+            </div>
+            <div class="flex items-center justify-center">
+              ${video.images.length > 1 ? `<button onclick="event.stopPropagation(); currentIndex = (currentIndex - 1 + ${video.images.length}) % ${video.images.length}; render();" class="text-white text-4xl px-4 hover:text-gray-300">&lsaquo;</button>` : ''}
+              <img src="${video.images[currentIndex]}" class="max-h-[70vh] max-w-full object-contain" alt="Image ${currentIndex + 1}">
+              ${video.images.length > 1 ? `<button onclick="event.stopPropagation(); currentIndex = (currentIndex + 1) % ${video.images.length}; render();" class="text-white text-4xl px-4 hover:text-gray-300">&rsaquo;</button>` : ''}
+            </div>
+            <div class="flex justify-center mt-4 space-x-2">
+              <a href="${video.images[currentIndex]}" download class="px-4 py-2 bg-[#FE2C55] text-white rounded hover:bg-[#fe2c55]/90">Download Current</a>
+            </div>
+          </div>
+        `;
+      }
+      
+      render();
+      document.body.appendChild(modal);
+    }
+  };
+
+  // Download All: organize by post folder
+  async function downloadAll(files) {
+    const statusEl = document.getElementById("fetch-status");
+    const total = files.length;
+
+    if (typeof JSZip === "undefined") {
+      statusEl.textContent = "Error: JSZip not loaded, please refresh and try again";
+      return;
+    }
+
+    const zip = new JSZip();
+    let successful = 0;
+    let failed = 0;
+    const csvRows = ["folder_name,type,title,create_time"];
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const folderName = getPostFolderName(file, i);
+      const folder = zip.folder(folderName);
+
+      statusEl.textContent = `Processing ${i + 1}/${total}: ${cleanFilename(file.title, 20) || file.id}...`;
+
+      // Add to CSV
+      csvRows.push(`"${folderName}","${file.type}","${(file.title || '').replace(/"/g, '""')}","${file.createTime}"`);
+
+      let hasContent = false;
+
+      // Download video if exists
+      if (file.type === "video" && file.videoUrl) {
+        try {
+          const response = await fetch(file.videoUrl);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const blob = await response.blob();
+          folder.file("video.mp4", blob);
+          hasContent = true;
+        } catch (error) {
+          console.error(`Failed to fetch video for ${file.id}:`, error);
+        }
+      }
+
+      // Download images if exists
+      if (file.type === "image" && file.images && file.images.length > 0) {
+        for (let j = 0; j < file.images.length; j++) {
+          try {
+            const response = await fetch(file.images[j]);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const blob = await response.blob();
+            folder.file(`image_${j + 1}.jpg`, blob);
+            hasContent = true;
+          } catch (error) {
+            console.error(`Failed to fetch image ${j + 1} for ${file.id}:`, error);
+          }
+          await sleep(100);
+        }
+      }
+
+      // Download audio if exists
+      if (file.audioUrl) {
+        try {
+          const response = await fetch(file.audioUrl);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const blob = await response.blob();
+          folder.file("audio.mp3", blob);
+          hasContent = true;
+        } catch (error) {
+          console.error(`Failed to fetch audio for ${file.id}:`, error);
+        }
+      }
+
+      if (hasContent) successful++;
+      else failed++;
+      await sleep(200);
+    }
+
+    // Add CSV file
+    const csvBlob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8" });
+    zip.file("titles.csv", csvBlob);
+
+    if (successful === 0) {
+      statusEl.textContent = `All ${total} files failed to fetch`;
+      return;
+    }
+
+    statusEl.textContent = `Packing ${successful} posts into ZIP...`;
+    const zipBlob = await zip.generateAsync({ 
+      type: "blob",
+      compression: "STORE", // Use STORE for better macOS Archive Utility compatibility
+      compressionOptions: { level: 0 }
+    }, (meta) => {
+      statusEl.textContent = `Packing ZIP... ${Math.round(meta.percent)}%`;
+    });
+
+    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const userId = getUserIdForFilename();
+    const fileSuffix = userId ? `_${userId}` : "";
+    const blobUrl = URL.createObjectURL(zipBlob);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = `douyin_all${fileSuffix}_${timestamp}.zip`;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 100);
+
+    statusEl.textContent = `Done: ${successful} posts packed, ${failed} failed`;
+    setTimeout(() => { statusEl.textContent = ""; }, 5000);
+  }
+
   async function downloadAsZip(files, type = "video") {
     const statusEl = document.getElementById("fetch-status");
     const total = files.length;
@@ -796,25 +1097,50 @@
     }
 
     const zip = new JSZip();
-    const ext = type === "video" ? "mp4" : "mp3";
+    const ext = type === "video" ? "mp4" : type === "audio" ? "mp3" : "jpg";
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const url = type === "video" ? file.videoUrl : file.audioUrl;
-      if (!url) { failed++; continue; }
-
-      statusEl.textContent = `Fetching ${type} ${i + 1}/${total}...`;
-
-      try {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
-        const dateStr = new Date(file.createTime).toISOString().split("T")[0];
-        zip.file(`douyin_${type}_${dateStr}_${file.id}.${ext}`, blob);
+      
+      if (type === "images") {
+        // Download all images for image posts
+        if (file.type !== "image" || !file.images || file.images.length === 0) {
+          failed++;
+          continue;
+        }
+        
+        statusEl.textContent = `Fetching images ${i + 1}/${total} (${file.images.length} images)...`;
+        
+        for (let j = 0; j < file.images.length; j++) {
+          try {
+            const response = await fetch(file.images[j]);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const blob = await response.blob();
+            const dateStr = new Date(file.createTime).toISOString().split("T")[0];
+            zip.file(`douyin_images_${dateStr}_${file.id}/image_${j + 1}.jpg`, blob);
+          } catch (error) {
+            console.error(`Failed to fetch image ${j + 1} for ${file.id}:`, error);
+          }
+          await sleep(100);
+        }
         successful++;
-      } catch (error) {
-        console.error(`Failed to fetch ${file.id}:`, error);
-        failed++;
+      } else {
+        const url = type === "video" ? file.videoUrl : file.audioUrl;
+        if (!url) { failed++; continue; }
+
+        statusEl.textContent = `Fetching ${type} ${i + 1}/${total}...`;
+
+        try {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const blob = await response.blob();
+          const dateStr = new Date(file.createTime).toISOString().split("T")[0];
+          zip.file(`douyin_${type}_${dateStr}_${file.id}.${ext}`, blob);
+          successful++;
+        } catch (error) {
+          console.error(`Failed to fetch ${file.id}:`, error);
+          failed++;
+        }
       }
 
       await sleep(200);
@@ -826,15 +1152,21 @@
     }
 
     statusEl.textContent = `Packing ${successful} files into ZIP...`;
-    const zipBlob = await zip.generateAsync({ type: "blob" }, (meta) => {
+    const zipBlob = await zip.generateAsync({ 
+      type: "blob",
+      compression: "STORE",
+      compressionOptions: { level: 0 }
+    }, (meta) => {
       statusEl.textContent = `Packing ZIP... ${Math.round(meta.percent)}%`;
     });
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const userId = getUserIdForFilename();
+    const fileSuffix = userId ? `_${userId}` : "";
     const blobUrl = URL.createObjectURL(zipBlob);
     const link = document.createElement("a");
     link.href = blobUrl;
-    link.download = `douyin_${type}s_${timestamp}.zip`;
+    link.download = `douyin_${type}s${fileSuffix}_${timestamp}.zip`;
     link.style.display = "none";
     document.body.appendChild(link);
     link.click();
