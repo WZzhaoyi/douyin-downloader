@@ -3,6 +3,7 @@
 // @namespace    https://github.com/wzzhaoyi
 // @version      1.9.1
 // @description  Extract video/audio and metadata from Douyin user profiles, plus collect-and-download the active video on the recommend / follow feeds. Based on CaoCuong2404's Douyin User Video Downloader.
+// @description:zh-CN  从抖音用户主页批量下载视频、图文、音频，也可在推荐/关注页收集并下载当前作品。
 // @author       wzzhaoyi <wzzhaoyi@outlook.com>
 // @match        https://www.douyin.com/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=douyin.com
