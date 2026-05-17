@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Video Downloader
 // @namespace    https://github.com/wzzhaoyi
-// @version      1.9.0
+// @version      1.9.1
 // @description  Extract video/audio and metadata from Douyin user profiles, plus collect-and-download the active video on the recommend / follow feeds. Based on CaoCuong2404's Douyin User Video Downloader.
 // @author       wzzhaoyi <wzzhaoyi@outlook.com>
 // @match        https://www.douyin.com/*
@@ -62,7 +62,7 @@
           <div class="flex items-center space-x-2">
             <img src="https://www.douyin.com/favicon.ico" class="w-6 h-6" alt="Douyin">
             <h2 class="text-xl font-bold text-gray-800">Douyin Downloader</h2>
-            <span class="text-xs text-gray-400 ml-2">v1.9.0</span>
+            <span class="text-xs text-gray-400 ml-2">v1.9.1</span>
           </div>
           <button id="close-dialog" class="text-gray-400 hover:text-gray-600">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -540,11 +540,14 @@
     return cleaned;
   }
 
-  // Generate folder name for a post
-  function getPostFolderName(video, index) {
+  // Generate folder name for a post. Uses a short id tag (last 6 digits of
+  // the aweme_id) for uniqueness; the full aweme_id lives in meta.json.
+  function getPostFolderName(video) {
     const dateStr = new Date(video.createTime).toISOString().split("T")[0];
+    const authorPart = cleanFilename(video.authorName, 20);
     const titlePart = cleanFilename(video.title, 30);
-    return titlePart ? `${dateStr}_${video.id}_${titlePart}` : `${dateStr}_${video.id}`;
+    const shortId = String(video.id || "").slice(-6);
+    return [authorPart, dateStr, titlePart, shortId].filter(Boolean).join("_") || dateStr;
   }
 
   // Configuration
@@ -621,6 +624,33 @@
     throw lastError;
   };
 
+  // Fetch a media blob, trying each candidate URL in turn and backing off
+  // on 403/429 (CDN rate-limiting). Uses default credentials: the CDN
+  // responds with a wildcard CORS header, which the browser rejects for
+  // credentialed requests.
+  async function fetchMediaBlob(urls) {
+    const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+    let lastError = new Error("No URL available");
+    for (const url of list) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await fetch(url);
+          if (response.ok) return await response.blob();
+          lastError = new Error(`HTTP ${response.status}`);
+          if (response.status === 403 || response.status === 429) {
+            await sleep(1500 * (attempt + 1)); // back off, then retry same URL
+            continue;
+          }
+          break; // other status: move on to the next URL
+        } catch (error) {
+          lastError = error;
+          break; // network error: move on to the next URL
+        }
+      }
+    }
+    throw lastError;
+  }
+
   // API Client
   class DouyinApiClient {
     constructor(secUserId) {
@@ -678,8 +708,10 @@
         desc: video.desc || "",
         title: video.desc || "", // Using desc as the title since title field isn't directly available
         createTime: video.create_time ? new Date(video.create_time * 1000).toISOString() : "",
+        authorName: video.author?.nickname || "",
         type: "video", // Default type is video
         videoUrl: "",
+        videoUrls: [], // All candidate video URLs (CDN mirrors + proxy)
         audioUrl: "",
         coverUrl: "",
         dynamicCoverUrl: "",
@@ -720,18 +752,22 @@
         }
       }
 
-      // Extract video URL (for video posts)
-      if (video.video?.play_addr) {
-        metadata.videoUrl = video.video.play_addr.url_list[0];
-        if (metadata.videoUrl && !metadata.videoUrl.startsWith("https")) {
-          metadata.videoUrl = metadata.videoUrl.replace("http", "https");
-        }
-      } else if (video.video?.download_addr) {
-        metadata.videoUrl = video.video.download_addr.url_list[0];
-        if (metadata.videoUrl && !metadata.videoUrl.startsWith("https")) {
-          metadata.videoUrl = metadata.videoUrl.replace("http", "https");
-        }
-      }
+      // Extract video URLs (for video posts). Keep every candidate URL and
+      // prefer the same-origin douyin.com proxy — it is cookie-authenticated
+      // and far less likely to be rate-limited than the CDN mirrors.
+      const toHttps = (u) => (u && !u.startsWith("https") ? u.replace("http", "https") : u);
+      const videoCandidates = [
+        ...((video.video?.play_addr?.url_list) || []),
+        ...((video.video?.download_addr?.url_list) || []),
+      ]
+        .map(toHttps)
+        .filter(Boolean);
+      metadata.videoUrls = [...new Set(videoCandidates)].sort(
+        (a, b) =>
+          (b.includes("douyin.com/aweme/v1/play") ? 1 : 0) -
+          (a.includes("douyin.com/aweme/v1/play") ? 1 : 0),
+      );
+      metadata.videoUrl = metadata.videoUrls[0] || "";
 
       // Extract audio URL
       if (video.music?.play_url) {
@@ -1008,15 +1044,14 @@
   }
 
   // The visible active video element (skips hidden cached feed tabs).
+  // Returns null when the foreground slide has no video (e.g. a live).
   function getActiveFeedElement() {
     const els = document.querySelectorAll('[data-e2e="feed-active-video"]');
-    let fallback = null;
     for (const el of els) {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) return el;
-      if (!fallback) fallback = el;
     }
-    return fallback;
+    return null;
   }
 
   // The aweme_id of the video currently centered in the feed
@@ -1197,6 +1232,20 @@
       injectCollectButton();
       positionFloatingButton();
     }, 700);
+
+    // Keyboard shortcut: "D" collects the active video (feed pages only)
+    document.addEventListener("keydown", (e) => {
+      if (state.pageMode !== "feed") return;
+      if (e.key !== "d" && e.key !== "D") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (state.isDialogOpen) return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      // Ignore when the foreground slide has no video (e.g. a live)
+      if (!getActiveFeedElement()) return;
+      e.preventDefault();
+      collectActiveVideo();
+    });
   }
 
   // (Re)apply behavior for the current page. Called on load and on every
@@ -1324,26 +1373,47 @@
     const zip = new JSZip();
     let successful = 0;
     let failed = 0;
-    const csvRows = ["folder_name,type,title,create_time"];
+    const usedNames = new Map(); // folder name -> count, for collision suffixes
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const folderName = getPostFolderName(file, i);
+      let folderName = getPostFolderName(file);
+      const seen = usedNames.get(folderName) || 0;
+      usedNames.set(folderName, seen + 1);
+      if (seen > 0) folderName = `${folderName}_${seen + 1}`;
       const folder = zip.folder(folderName);
 
-      statusEl.textContent = `Processing ${i + 1}/${total}: ${cleanFilename(file.title, 20) || file.id}...`;
+      // Per-post metadata — the aweme_id lives here, not in the folder name
+      folder.file(
+        "meta.json",
+        JSON.stringify(
+          {
+            id: file.id,
+            type: file.type,
+            author: file.authorName,
+            title: file.title,
+            desc: file.desc,
+            createTime: file.createTime,
+            videoUrl: file.videoUrl || undefined,
+            audioUrl: file.audioUrl || undefined,
+            coverUrl: file.coverUrl || undefined,
+            images: file.images && file.images.length ? file.images : undefined,
+          },
+          null,
+          2,
+        ),
+      );
 
-      // Add to CSV
-      csvRows.push(`"${folderName}","${file.type}","${(file.title || '').replace(/"/g, '""')}","${file.createTime}"`);
+      statusEl.textContent = `Processing ${i + 1}/${total}: ${cleanFilename(file.title, 20) || file.id}...`;
 
       let hasContent = false;
 
       // Download video if exists
-      if (file.type === "video" && file.videoUrl) {
+      if (file.type === "video" && ((file.videoUrls && file.videoUrls.length) || file.videoUrl)) {
         try {
-          const response = await fetch(file.videoUrl);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const blob = await response.blob();
+          const blob = await fetchMediaBlob(
+            file.videoUrls && file.videoUrls.length ? file.videoUrls : file.videoUrl,
+          );
           folder.file("video.mp4", blob);
           hasContent = true;
         } catch (error) {
@@ -1355,9 +1425,7 @@
       if (file.type === "image" && file.images && file.images.length > 0) {
         for (let j = 0; j < file.images.length; j++) {
           try {
-            const response = await fetch(file.images[j]);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const blob = await response.blob();
+            const blob = await fetchMediaBlob(file.images[j]);
             folder.file(`image_${j + 1}.jpg`, blob);
             hasContent = true;
           } catch (error) {
@@ -1370,9 +1438,7 @@
       // Download audio if exists
       if (file.audioUrl) {
         try {
-          const response = await fetch(file.audioUrl);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const blob = await response.blob();
+          const blob = await fetchMediaBlob(file.audioUrl);
           folder.file("audio.mp3", blob);
           hasContent = true;
         } catch (error) {
@@ -1384,10 +1450,6 @@
       else failed++;
       await sleep(200);
     }
-
-    // Add CSV file
-    const csvBlob = new Blob([csvRows.join("\n")], { type: "text/csv;charset=utf-8" });
-    zip.file("titles.csv", csvBlob);
 
     if (successful === 0) {
       statusEl.textContent = `All ${total} files failed to fetch`;
@@ -1448,9 +1510,7 @@
         
         for (let j = 0; j < file.images.length; j++) {
           try {
-            const response = await fetch(file.images[j]);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const blob = await response.blob();
+            const blob = await fetchMediaBlob(file.images[j]);
             const dateStr = new Date(file.createTime).toISOString().split("T")[0];
             zip.file(`douyin_images_${dateStr}_${file.id}/image_${j + 1}.jpg`, blob);
           } catch (error) {
@@ -1460,15 +1520,18 @@
         }
         successful++;
       } else {
-        const url = type === "video" ? file.videoUrl : file.audioUrl;
-        if (!url) { failed++; continue; }
+        const url =
+          type === "video"
+            ? file.videoUrls && file.videoUrls.length
+              ? file.videoUrls
+              : file.videoUrl
+            : file.audioUrl;
+        if (!url || (Array.isArray(url) && url.length === 0)) { failed++; continue; }
 
         statusEl.textContent = `Fetching ${type} ${i + 1}/${total}...`;
 
         try {
-          const response = await fetch(url);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const blob = await response.blob();
+          const blob = await fetchMediaBlob(url);
           const dateStr = new Date(file.createTime).toISOString().split("T")[0];
           zip.file(`douyin_${type}_${dateStr}_${file.id}.${ext}`, blob);
           successful++;
