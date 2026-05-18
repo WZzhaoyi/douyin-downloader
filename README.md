@@ -1,22 +1,30 @@
 # Douyin Video Downloader
 
-A Tampermonkey userscript to batch download videos, image slideshows, and audio from Douyin (Chinese TikTok) user profiles.
+A Tampermonkey userscript to download videos, image slideshows, and audio from Douyin (Chinese TikTok).
 
 Based on [Douyin User Video Downloader](https://github.com/CaoCuong2404/Douyin-User-Video-Downloader) by CaoCuong2404.
 
 ## Installation
 
-1. Install [Tampermonkey](https://www.tampermonkey.net/) browser extension
+1. Install the [Tampermonkey](https://www.tampermonkey.net/) browser extension
 2. Create a new userscript
-3. Copy the contents of `Douyin User Video Downloader-1.8.user.js`
+3. Copy the contents of `Douyin User Video Downloader.user.js`
 4. Save and enable the script
 
 ## Usage
 
-1. Visit any Douyin user profile page
+**User profile page** — batch download a creator's posts:
+
+1. Open any Douyin user profile
 2. Click the download icon next to the video count
 3. Click "Fetch Videos" to load all posts
 4. Select posts and choose a download option
+
+**Recommend / Follow feed** — download while browsing:
+
+1. Open the recommend or follow page
+2. Click the collect button on a video, or press `D`
+3. Repeat to build a list, then open the list and download
 
 ## Download Options
 
