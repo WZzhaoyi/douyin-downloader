@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Video Downloader
 // @namespace    https://github.com/wzzhaoyi
-// @version      1.9.1
+// @version      1.9.2
 // @description  Extract video/audio and metadata from Douyin user profiles, plus collect-and-download the active video on the recommend / follow feeds. Based on CaoCuong2404's Douyin User Video Downloader.
 // @description:zh-CN  从抖音用户主页批量下载视频、图文、音频，也可在推荐/关注页收集并下载当前作品。
 // @author       wzzhaoyi <wzzhaoyi@outlook.com>
@@ -37,7 +37,10 @@
     userInfo: { uid: "", nickname: "" }, // Store user info from API
     pageMode: "", // "profile" | "feed" | "other"
     awemeCache: new Map(), // feed mode: aweme_id -> normalized metadata
+    awemeListHydrateRequests: new Map(), // feed mode: in-flight endpoint replays
     collectedIds: new Set(), // feed mode: ids already added to the download list
+    feedObserver: null, // feed mode: watches SPA video container swaps
+    feedSyncTimer: null, // feed mode: debounced button refresh
     feedInited: false, // feed mode set up once
     profileInited: false, // profile mode set up once
   };
@@ -63,7 +66,7 @@
           <div class="flex items-center space-x-2">
             <img src="https://www.douyin.com/favicon.ico" class="w-6 h-6" alt="Douyin">
             <h2 class="text-xl font-bold text-gray-800">Douyin Downloader</h2>
-            <span class="text-xs text-gray-400 ml-2">v1.9.1</span>
+            <span class="text-xs text-gray-400 ml-2">v1.9.2</span>
           </div>
           <button id="close-dialog" class="text-gray-400 hover:text-gray-600">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -951,9 +954,10 @@
   // build a list, then downloads the list from the main panel.
   // ===================================================================
 
-  const FEED_ENDPOINTS = [
+  const AWEME_CAPTURE_ENDPOINTS = [
     "/aweme/v1/web/tab/feed/", // recommend feed
     "/aweme/v1/web/follow/feed/", // follow feed
+    "/aweme/v1/web/aweme/post/", // "TA 的作品" and profile post lists
   ];
 
   // Which surface are we on? Drives whether profile or feed flow runs.
@@ -964,11 +968,12 @@
     return "other";
   }
 
-  // Normalize a feed API response and cache each downloadable aweme by id.
+  // Normalize an aweme list response and cache each downloadable aweme by id.
   // recommend (tab/feed): items live in `aweme_list` as bare aweme objects.
   // follow (follow/feed): items live in `data[]` wrapped as { aweme: {...} }.
+  // profile/TA works (aweme/post): items live in `aweme_list`.
   // Live items (cell_room) carry no downloadable media and are skipped.
-  function cacheAwemeFromFeed(json) {
+  function cacheAwemeFromResponse(json) {
     if (!json || typeof json !== "object") return;
     let awemes = [];
     if (Array.isArray(json.aweme_list)) {
@@ -987,6 +992,49 @@
     }
   }
 
+  async function replayCapturedAwemeListRequests(vid) {
+    if (!vid || !performance?.getEntriesByType) return null;
+    const urls = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .filter((url) => AWEME_CAPTURE_ENDPOINTS.some((endpoint) => url.includes(endpoint)))
+      .reverse();
+
+    for (const url of [...new Set(urls)]) {
+      if (!state.awemeListHydrateRequests.has(url)) {
+        state.awemeListHydrateRequests.set(
+          url,
+          fetch(url, { headers: CONFIG.DEFAULT_HEADERS, credentials: "include" })
+            .then((response) => (response.ok ? response.json() : null))
+            .then((json) => {
+              cacheAwemeFromResponse(json);
+              return json;
+            })
+            .catch((error) => {
+              console.warn("Failed to replay aweme list request:", error);
+              return null;
+            })
+            .finally(() => {
+              state.awemeListHydrateRequests.delete(url);
+            }),
+        );
+      }
+      await state.awemeListHydrateRequests.get(url);
+      const meta = state.awemeCache.get(vid);
+      if (meta) return meta;
+    }
+    return null;
+  }
+
+  async function getAwemeMetaWhenReady(vid) {
+    for (let i = 0; i < 5; i++) {
+      const meta = state.awemeCache.get(vid);
+      if (meta) return meta;
+      await sleep(250);
+    }
+    return replayCapturedAwemeListRequests(vid);
+  }
+
   // Wrap fetch + XHR to capture feed responses.
   function installFeedInterceptor() {
     const origFetch = window.fetch;
@@ -996,9 +1044,9 @@
         try {
           const input = args[0];
           const url = typeof input === "string" ? input : (input && input.url) || "";
-          if (FEED_ENDPOINTS.some((e) => url.includes(e))) {
+          if (AWEME_CAPTURE_ENDPOINTS.some((e) => url.includes(e))) {
             promise
-              .then((res) => res.clone().json().then(cacheAwemeFromFeed).catch(() => {}))
+              .then((res) => res.clone().json().then(cacheAwemeFromResponse).catch(() => {}))
               .catch(() => {});
           }
         } catch {}
@@ -1013,10 +1061,10 @@
       return origOpen.call(this, method, url, ...rest);
     };
     XMLHttpRequest.prototype.send = function (...args) {
-      if (FEED_ENDPOINTS.some((e) => (this.__dyFeedUrl || "").includes(e))) {
+      if (AWEME_CAPTURE_ENDPOINTS.some((e) => (this.__dyFeedUrl || "").includes(e))) {
         this.addEventListener("load", () => {
           try {
-            cacheAwemeFromFeed(JSON.parse(this.responseText));
+            cacheAwemeFromResponse(JSON.parse(this.responseText));
           } catch {}
         });
       }
@@ -1047,12 +1095,13 @@
   // The visible active video element (skips hidden cached feed tabs).
   // Returns null when the foreground slide has no video (e.g. a live).
   function getActiveFeedElement() {
-    const els = document.querySelectorAll('[data-e2e="feed-active-video"]');
-    for (const el of els) {
+    const candidates = [];
+    for (const el of document.querySelectorAll('[data-e2e="feed-active-video"]')) {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) return el;
+      if (rect.width > 0 && rect.height > 0) candidates.push(el);
     }
-    return null;
+    if (candidates.length === 0) return null;
+    return candidates.find((el) => el.closest('[data-e2e="modal-video-container"]')) || candidates[0];
   }
 
   // The aweme_id of the video currently centered in the feed
@@ -1061,9 +1110,7 @@
     return el ? el.getAttribute("data-e2e-vid") : null;
   }
 
-  // Add the currently-active video to the download list
-  function collectActiveVideo() {
-    const vid = getActiveAwemeId();
+  async function collectVideoById(vid) {
     if (!vid) {
       showToast("未找到当前视频");
       return;
@@ -1072,14 +1119,23 @@
       showToast("已在下载列表中");
       return;
     }
-    const meta = state.awemeCache.get(vid);
+    let meta = state.awemeCache.get(vid);
     if (!meta) {
-      showToast("数据未就绪，滑动切换一下再试");
+      showToast("正在准备数据...");
+      meta = await getAwemeMetaWhenReady(vid);
+    }
+    if (!meta) {
+      showToast("数据未就绪，请稍后再试");
       return;
     }
     addCollectedVideo(meta);
     showToast("已加入下载列表");
     refreshFeedButtons();
+  }
+
+  // Add the currently-active video to the download list
+  async function collectActiveVideo() {
+    return collectVideoById(getActiveAwemeId());
   }
 
   // Push a collected video into shared state + the main panel table
@@ -1112,6 +1168,9 @@
     if (state.pageMode !== "feed") return;
     const active = getActiveFeedElement();
     if (!active) return;
+    document.querySelectorAll(".dy-dl-collect-btn").forEach((btn) => {
+      if (!active.contains(btn)) btn.remove();
+    });
     // Anchor at the top of the action-icon column (above the like button).
     const digg = active.querySelector('[data-e2e="video-player-digg"]');
     const anchor =
@@ -1133,7 +1192,9 @@
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         e.preventDefault();
-        collectActiveVideo();
+        const feed = e.currentTarget.closest('[data-e2e="feed-active-video"]');
+        const vid = feed ? feed.getAttribute("data-e2e-vid") : getActiveAwemeId();
+        collectVideoById(vid).catch((error) => console.error("Failed to collect active video:", error));
       });
       anchor.parentElement.insertBefore(btn, anchor);
     }
@@ -1141,7 +1202,8 @@
   }
 
   function updateCollectButtonState(btn) {
-    const vid = getActiveAwemeId();
+    const feed = btn.closest('[data-e2e="feed-active-video"]');
+    const vid = feed ? feed.getAttribute("data-e2e-vid") : getActiveAwemeId();
     const collected = vid && state.collectedIds.has(vid);
     btn.style.background = collected ? "rgba(254,44,85,0.9)" : "rgba(255,255,255,0.15)";
     btn.title = collected ? "已在下载列表中" : "加入下载列表";
@@ -1160,10 +1222,38 @@
   }
 
   function refreshFeedButtons() {
+    injectCollectButton();
     const active = getActiveFeedElement();
     const btn = active && active.querySelector(".dy-dl-collect-btn");
     if (btn) updateCollectButtonState(btn);
     updateFloatingButton();
+  }
+
+  function scheduleFeedSync() {
+    if (state.pageMode !== "feed") return;
+    clearTimeout(state.feedSyncTimer);
+    state.feedSyncTimer = setTimeout(() => {
+      state.feedSyncTimer = null;
+      refreshFeedButtons();
+    }, 100);
+  }
+
+  function installFeedDomWatcher() {
+    if (state.feedObserver || !document.body) return;
+    state.feedObserver = new MutationObserver((mutations) => {
+      const shouldSync = mutations.some((mutation) => {
+        if (mutation.type !== "childList") return false;
+        const nodes = [...mutation.addedNodes, ...mutation.removedNodes];
+        return nodes.some(
+          (node) =>
+            node.nodeType === Node.ELEMENT_NODE &&
+            (node.matches?.('[data-e2e="modal-video-container"], [data-e2e="feed-active-video"], [data-e2e="feed-video"], .dy-dl-collect-btn') ||
+              node.querySelector?.('[data-e2e="modal-video-container"], [data-e2e="feed-active-video"], [data-e2e="feed-video"], .dy-dl-collect-btn')),
+        );
+      });
+      if (shouldSync) scheduleFeedSync();
+    });
+    state.feedObserver.observe(document.body, { childList: true, subtree: true });
   }
 
   // Floating entry button that opens the download panel.
@@ -1228,10 +1318,10 @@
     }
     setupTableEventListeners();
     createFloatingButton();
-    injectCollectButton();
+    installFeedDomWatcher();
+    refreshFeedButtons();
     setInterval(() => {
-      injectCollectButton();
-      positionFloatingButton();
+      refreshFeedButtons();
     }, 700);
 
     // Keyboard shortcut: "D" collects the active video (feed pages only)
@@ -1245,7 +1335,7 @@
       // Ignore when the foreground slide has no video (e.g. a live)
       if (!getActiveFeedElement()) return;
       e.preventDefault();
-      collectActiveVideo();
+      collectActiveVideo().catch((error) => console.error("Failed to collect active video:", error));
     });
   }
 
