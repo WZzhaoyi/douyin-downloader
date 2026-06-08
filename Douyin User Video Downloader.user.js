@@ -31,6 +31,7 @@
     videos: [],
     selectedVideos: new Set(),
     isFetching: false,
+    isDownloading: false,
     fetchedCount: 0,
     totalFound: 0,
     isDialogOpen: false,
@@ -355,6 +356,31 @@
     return row;
   }
 
+  function getDownloadButtonContent(isDownloading) {
+    if (isDownloading) {
+      return `
+        <svg class="animate-spin h-4 w-4 mr-2" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        Downloading...
+      `;
+    }
+    return `
+      Download
+      <svg class="w-4 h-4 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+      </svg>
+    `;
+  }
+
+  function syncSelectedVideosFromTable() {
+    state.selectedVideos.clear();
+    document.querySelectorAll(".video-checkbox:checked").forEach((checkbox) => {
+      if (checkbox.dataset.videoId) state.selectedVideos.add(checkbox.dataset.videoId);
+    });
+  }
+
   function updateUI() {
     const selectedCount = state.selectedVideos.size;
     const totalCount = state.videos.length;
@@ -367,9 +393,12 @@
     const selectAllCheckbox = document.getElementById("select-all");
     selectAllCheckbox.checked = selectedCount === totalCount && totalCount > 0;
 
-    // Update download button
     const downloadBtn = document.getElementById("download-btn");
-    downloadBtn.disabled = selectedCount === 0;
+    downloadBtn.disabled = state.isDownloading || selectedCount === 0;
+    downloadBtn.innerHTML = getDownloadButtonContent(state.isDownloading);
+    document.querySelectorAll("#dropdown-menu [data-action]").forEach((button) => {
+      button.disabled = state.isDownloading;
+    });
   }
 
   function setupEventListeners() {
@@ -386,6 +415,7 @@
       const statusEl = document.getElementById("fetch-status");
       const tableBody = document.getElementById("videos-table-body");
       tableBody.innerHTML = "";
+      updateUI();
 
       button.disabled = true;
       button.innerHTML = `
@@ -406,11 +436,10 @@
           state.videos.push(...newVideos);
           state.fetchedCount += newVideos.length;
 
-          // Update table
-          state.videos.forEach((video, index) => {
+          newVideos.forEach((video, index) => {
             const existingRow = document.querySelector(`[data-video-id="${video.id}"]`)?.closest("tr");
             if (!existingRow) {
-              tableBody.appendChild(createVideoRow(video, index));
+              tableBody.appendChild(createVideoRow(video, state.videos.length - newVideos.length + index));
             }
           });
 
@@ -419,7 +448,6 @@
           updateUI();
         });
 
-        setupTableEventListeners();
       } catch (error) {
         console.error("Error fetching videos:", error);
         statusEl.textContent = "Error: " + error.message;
@@ -435,6 +463,7 @@
     const dropdownMenu = document.getElementById("dropdown-menu");
 
     downloadBtn.addEventListener("click", () => {
+      if (state.isDownloading || downloadBtn.disabled) return;
       dropdownMenu.classList.toggle("hidden");
     });
 
@@ -449,63 +478,80 @@
     dropdownMenu.addEventListener("click", async (e) => {
       const action = e.target.dataset.action;
       if (!action) return;
+      if (state.isDownloading) return;
 
+      syncSelectedVideosFromTable();
       const selectedVideos = state.videos.filter((v) => state.selectedVideos.has(v.id));
       if (selectedVideos.length === 0) return;
 
-      // Hide dropdown
       dropdownMenu.classList.add("hidden");
 
-      switch (action) {
-        case "download-all":
-          await downloadAll(selectedVideos);
-          break;
-        case "video-zip":
-          await downloadAsZip(selectedVideos.filter(v => v.type === "video"), "video");
-          break;
-        case "images-zip":
-          await downloadAsZip(selectedVideos.filter(v => v.type === "image"), "images");
-          break;
-        case "audio-zip":
-          await downloadAsZip(selectedVideos, "audio");
-          break;
-        case "json":
-          FileHandler.saveVideoUrls(selectedVideos, { downloadJson: true, downloadTxt: false });
-          break;
-        case "txt":
-          FileHandler.saveVideoUrls(selectedVideos, { downloadJson: false, downloadTxt: true });
-          break;
+      state.isDownloading = true;
+      updateUI();
+      try {
+        switch (action) {
+          case "download-all":
+            await downloadAll(selectedVideos);
+            break;
+          case "video-zip":
+            await downloadAsZip(selectedVideos.filter(v => v.type === "video"), "video");
+            break;
+          case "images-zip":
+            await downloadAsZip(selectedVideos.filter(v => v.type === "image"), "images");
+            break;
+          case "audio-zip":
+            await downloadAsZip(selectedVideos, "audio");
+            break;
+          case "json":
+            FileHandler.saveVideoUrls(selectedVideos, { downloadJson: true, downloadTxt: false });
+            break;
+          case "txt":
+            FileHandler.saveVideoUrls(selectedVideos, { downloadJson: false, downloadTxt: true });
+            break;
+        }
+      } catch (error) {
+        console.error("Download failed:", error);
+        document.getElementById("fetch-status").textContent = `Download failed: ${error.message || error}`;
+      } finally {
+        state.isDownloading = false;
+        updateUI();
       }
     });
   }
 
   function setupTableEventListeners() {
-    // Select all checkbox
-    document.getElementById("select-all").addEventListener("change", (e) => {
-      const checkboxes = document.querySelectorAll(".video-checkbox");
-      checkboxes.forEach((checkbox) => {
-        checkbox.checked = e.target.checked;
-        const videoId = checkbox.dataset.videoId;
-        if (e.target.checked) {
-          state.selectedVideos.add(videoId);
-        } else {
-          state.selectedVideos.delete(videoId);
-        }
-      });
-      updateUI();
-    });
-
-    // Individual video checkboxes
-    document.querySelectorAll(".video-checkbox").forEach((checkbox) => {
-      checkbox.addEventListener("change", (e) => {
-        const videoId = e.target.dataset.videoId;
-        if (e.target.checked) {
-          state.selectedVideos.add(videoId);
-        } else {
-          state.selectedVideos.delete(videoId);
-        }
+    const selectAll = document.getElementById("select-all");
+    if (!selectAll.__dyDlBound) {
+      selectAll.__dyDlBound = true;
+      selectAll.addEventListener("change", (e) => {
+        const checkboxes = document.querySelectorAll(".video-checkbox");
+        checkboxes.forEach((checkbox) => {
+          checkbox.checked = e.target.checked;
+          const videoId = checkbox.dataset.videoId;
+          if (!videoId) return;
+          if (e.target.checked) {
+            state.selectedVideos.add(videoId);
+          } else {
+            state.selectedVideos.delete(videoId);
+          }
+        });
         updateUI();
       });
+    }
+
+    const tableBody = document.getElementById("videos-table-body");
+    if (tableBody.__dyDlBound) return;
+    tableBody.__dyDlBound = true;
+    tableBody.addEventListener("change", (e) => {
+      if (!e.target.matches(".video-checkbox")) return;
+      const videoId = e.target.dataset.videoId;
+      if (!videoId) return;
+      if (e.target.checked) {
+        state.selectedVideos.add(videoId);
+      } else {
+        state.selectedVideos.delete(videoId);
+      }
+      updateUI();
     });
   }
 
@@ -756,9 +802,7 @@
         }
       }
 
-      // Extract video URLs (for video posts). Keep every candidate URL and
-      // prefer the same-origin douyin.com proxy — it is cookie-authenticated
-      // and far less likely to be rate-limited than the CDN mirrors.
+      // Extract video URLs (for video posts), preferring the same-origin proxy.
       const toHttps = (u) => (u && !u.startsWith("https") ? u.replace("http", "https") : u);
       const videoCandidates = [
         ...((video.video?.play_addr?.url_list) || []),
@@ -1150,15 +1194,7 @@
       const row = createVideoRow(meta, state.videos.length - 1);
       tableBody.appendChild(row);
       const checkbox = row.querySelector(".video-checkbox");
-      if (checkbox) {
-        checkbox.checked = true;
-        checkbox.addEventListener("change", (e) => {
-          const id = e.target.dataset.videoId;
-          if (e.target.checked) state.selectedVideos.add(id);
-          else state.selectedVideos.delete(id);
-          updateUI();
-        });
-      }
+      if (checkbox) checkbox.checked = true;
     }
     updateUI();
   }
@@ -1278,8 +1314,11 @@
     positionFloatingButton();
   }
 
-  // Pin the button to the top-left of the active video/image container;
-  // hide it on non-feed pages or while the download list is empty.
+  function getFloatingButtonAnchor(active) {
+    if (!active) return null;
+    return active.closest('[data-e2e="modal-video-container"]') || active.closest('[data-e2e="slideList"]') || active;
+  }
+
   function positionFloatingButton() {
     const fb = document.getElementById("dy-dl-floating");
     if (!fb) return;
@@ -1288,7 +1327,8 @@
       fb.style.display = "none";
       return;
     }
-    const rect = active.getBoundingClientRect();
+    const anchor = getFloatingButtonAnchor(active);
+    const rect = anchor.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) {
       fb.style.display = "none";
       return;
@@ -1456,6 +1496,11 @@
     const statusEl = document.getElementById("fetch-status");
     const total = files.length;
 
+    if (total === 0) {
+      statusEl.textContent = "No files to download";
+      return;
+    }
+
     if (typeof JSZip === "undefined") {
       statusEl.textContent = "Error: JSZip not loaded, please refresh and try again";
       return;
@@ -1537,8 +1582,12 @@
         }
       }
 
-      if (hasContent) successful++;
-      else failed++;
+      if (hasContent) {
+        successful++;
+      } else {
+        failed++;
+        zip.remove(folderName);
+      }
       await sleep(200);
     }
 
@@ -1579,6 +1628,11 @@
     let successful = 0;
     let failed = 0;
 
+    if (total === 0) {
+      statusEl.textContent = `No ${type} files to download`;
+      return;
+    }
+
     if (typeof JSZip === "undefined") {
       statusEl.textContent = "Error: JSZip not loaded, please refresh and try again";
       return;
@@ -1598,18 +1652,21 @@
         }
         
         statusEl.textContent = `Fetching images ${i + 1}/${total} (${file.images.length} images)...`;
+        let hasImage = false;
         
         for (let j = 0; j < file.images.length; j++) {
           try {
             const blob = await fetchMediaBlob(file.images[j]);
             const dateStr = new Date(file.createTime).toISOString().split("T")[0];
             zip.file(`douyin_images_${dateStr}_${file.id}/image_${j + 1}.jpg`, blob);
+            hasImage = true;
           } catch (error) {
             console.error(`Failed to fetch image ${j + 1} for ${file.id}:`, error);
           }
           await sleep(100);
         }
-        successful++;
+        if (hasImage) successful++;
+        else failed++;
       } else {
         const url =
           type === "video"
