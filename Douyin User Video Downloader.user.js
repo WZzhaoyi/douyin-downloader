@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Douyin Video Downloader
 // @namespace    https://github.com/wzzhaoyi
-// @version      1.9.2
+// @version      1.9.3
 // @description  Extract video/audio and metadata from Douyin user profiles, plus collect-and-download the active video on the recommend / follow feeds. Based on CaoCuong2404's Douyin User Video Downloader.
 // @description:zh-CN  从抖音用户主页批量下载视频、图文、音频，也可在推荐/关注页收集并下载当前作品。
 // @author       wzzhaoyi <wzzhaoyi@outlook.com>
@@ -67,7 +67,7 @@
           <div class="flex items-center space-x-2">
             <img src="https://www.douyin.com/favicon.ico" class="w-6 h-6" alt="Douyin">
             <h2 class="text-xl font-bold text-gray-800">Douyin Downloader</h2>
-            <span class="text-xs text-gray-400 ml-2">v1.9.2</span>
+            <span class="text-xs text-gray-400 ml-2">v1.9.3</span>
           </div>
           <button id="close-dialog" class="text-gray-400 hover:text-gray-600">
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -253,6 +253,8 @@
 
     backdrop.classList.remove("hidden");
     dialog.classList.remove("hidden");
+    backdrop.style.display = "block";
+    dialog.style.display = "block";
 
     // Add animation classes
     dialog.classList.add("animate-fade-in");
@@ -267,6 +269,8 @@
 
     backdrop.classList.add("hidden");
     dialog.classList.add("hidden");
+    backdrop.style.display = "none";
+    dialog.style.display = "none";
 
     state.isDialogOpen = false;
   }
@@ -1341,8 +1345,7 @@
   function initFeedMode() {
     if (state.feedInited) return;
     state.feedInited = true;
-    // Feed pages collect manually; replace the profile-only "Fetch Videos"
-    // button with a "Clear list" button.
+    // Feed pages collect manually, so hide "Fetch Videos" and show "清空列表".
     const fetchBtn = document.getElementById("fetch-videos");
     if (fetchBtn) {
       fetchBtn.classList.add("hidden");
@@ -1416,7 +1419,7 @@
 
   // Initialize the UI
   async function initializeUI() {
-    // Add custom styles for animations
+    // Inject styles and hide the dialog until it is opened
     const style = document.createElement("style");
     style.textContent = `
       @keyframes fadeIn {
@@ -1425,6 +1428,10 @@
       }
       .animate-fade-in {
         animation: fadeIn 0.2s ease-out;
+      }
+      #douyin-downloader-backdrop,
+      #douyin-downloader {
+        display: none;
       }
     `;
     document.head.appendChild(style);
